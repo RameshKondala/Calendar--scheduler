@@ -116,3 +116,58 @@ def test_different_idempotency_keys_both_book(orchestrator):
     first = scheduler.confirm_booking(_command("2026-09-21T09:00:00", idempotency_key="key-a"))
     second = scheduler.confirm_booking(_command("2026-09-21T11:00:00", idempotency_key="key-b"))
     assert first.outlook_event_id != second.outlook_event_id
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Known race: concurrent bookings can pass the non-atomic conflict check"
+)
+def test_two_bookings_recheck_same_free_slot_before_creation():
+    """Demonstrate the check/create race window with two concurrent requests."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    both_checked = Barrier(2, timeout=5)
+    both_ready_to_create = Barrier(2, timeout=5)
+
+    class CoordinatedGateway(FakeOutlookGateway):
+        def get_schedule(self, window_start, window_end):
+            busy = super().get_schedule(window_start, window_end)
+            both_checked.wait()
+            return busy
+
+        def _is_slot_free(self, start, end):
+            slot_is_free = super()._is_slot_free(start, end)
+            both_ready_to_create.wait()
+            return slot_is_free
+
+    type_store = AppointmentTypeStore()
+    rules = BusinessRulesService(type_store, BusinessHours())
+    gateway = CoordinatedGateway()
+    availability = AvailabilityService(gateway, rules)
+    intent = IntentService(FakeIntentInterpreter(type_store))
+    scheduler = SchedulingOrchestrator(intent, rules, availability, gateway)
+
+    def book(key):
+        try:
+            result = scheduler.confirm_booking(
+                _command("2026-09-21T09:00:00", idempotency_key=key)
+            )
+            return ("confirmed", result.outlook_event_id)
+        except SlotConflictError:
+            return ("conflict", None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(book, "customer-a")
+        second = pool.submit(book, "customer-b")
+        results = [first.result(timeout=10), second.result(timeout=10)]
+
+    assert sorted(status for status, _ in results) == [
+        "confirmed", "conflict"
+    ]
+
+    events = gateway.list_events(
+        datetime(2026, 9, 21, 0, 0, tzinfo=CHICAGO),
+        datetime(2026, 9, 22, 0, 0, tzinfo=CHICAGO),
+    )
+    assert len(events) == 1
