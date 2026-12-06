@@ -120,3 +120,27 @@ def test_logout_clears_the_session(graph_client):
     assert resp.status_code == 204
     with graph_client.session_transaction() as sess:
         assert "owner_upn" not in sess
+
+
+def test_owner_access_is_rejected_after_logout(graph_app, graph_client):
+    """A signed-out staff member must lose access to protected owner APIs."""
+    provider = graph_app.extensions["msal_token_provider"]
+
+    _sign_in(graph_client, provider, "owner@example.com")
+
+    with graph_client.session_transaction() as sess:
+        assert sess["owner_upn"] == "owner@example.com"
+
+    logout_response = graph_client.post("/auth/microsoft/logout")
+    assert logout_response.status_code == 204
+
+    response = graph_client.get(
+        "/api/v1/owner/appointments"
+        "?date_from=2026-09-21T00:00:00"
+        "&date_to=2026-09-22T00:00:00"
+    )
+
+    assert response.status_code in (401, 403)
+
+    with graph_client.session_transaction() as sess:
+        assert "owner_upn" not in sess

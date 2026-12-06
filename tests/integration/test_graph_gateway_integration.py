@@ -215,3 +215,48 @@ def test_get_appointment_missing_in_graph_returns_404(client):
 
     assert resp.status_code == 404
     assert resp.get_json()["error"]["code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("graph_status", [429, 500])
+def test_graph_http_error_returns_retryable_503(client, graph_status):
+    """Verify how the application handles Graph throttling and server errors."""
+    with patch(
+        "app.gateways.graph_outlook.requests.request",
+        return_value=FakeGraphResponse(
+            graph_status,
+            {"error": {"code": "GraphError"}},
+        ),
+    ) as mocked_request:
+        resp = client.post("/api/v1/availability", json={
+            "appointment_type": "initial_fitting",
+            "date_start": "2026-09-29",
+            "date_end": "2026-09-29",
+        })
+
+    assert resp.status_code == 503
+    error = resp.get_json()["error"]
+    assert error["code"] == "OUTLOOK_UNAVAILABLE"
+    assert error["retryable"] is True
+    assert error["request_id"]
+    assert mocked_request.call_count == 1
+
+
+def test_graph_http_409_currently_returns_outlook_unavailable(client):
+    """Document current behavior for a simulated Graph HTTP 409 response."""
+    with patch(
+        "app.gateways.graph_outlook.requests.request",
+        return_value=FakeGraphResponse(
+            409,
+            {"error": {"code": "Conflict"}},
+        ),
+    ):
+        response = client.post("/api/v1/availability", json={
+            "appointment_type": "initial_fitting",
+            "date_start": "2026-09-29",
+            "date_end": "2026-09-29",
+        })
+
+    assert response.status_code == 503
+    error = response.get_json()["error"]
+    assert error["code"] == "OUTLOOK_UNAVAILABLE"
+    assert error["retryable"] is True
