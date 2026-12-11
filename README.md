@@ -177,10 +177,19 @@ flake8 app config.py run.py tests
   in-memory fakes. This is an E2E test of the *application*, not of the
   live Microsoft Graph/OpenAI services — see "Design notes and limitations."
 
-As of this pass: **172 tests, 172 passed, 0 failed, 0 skipped, 96% line
-coverage** on `app/` (verified locally in a clean virtual environment, and
-cross-checked against a real running server for every behavior that changed
-in this pass — see "What's implemented" below).
+### Week 8 validation
+
+- 183 automated test cases: 182 passed and 1 expected failure.
+- 96% statement coverage (1,162 statements, 45 missed).
+- Windows, Python 3.12.10.
+- Final regression runtime: 4.45 seconds.
+- Flake8 reported no errors.
+- pip check reported no broken requirements.
+- pip-audit reported no known vulnerabilities after dependency remediation.
+
+The December 10, 2026 validation used the application source at
+commit `0dafc2b` with the Week 8 dependency updates. The expected
+failure documents the unresolved concurrent booking race.
 
 ## Continuous Integration
 
@@ -579,8 +588,8 @@ mailbox-impersonation decision this MVP doesn't need to make.
   exactly request 31, and the owner page actually containing the
   `/auth/microsoft/login` link).
 
-Total after this pass: **172 tests, 172 passed, 0 failed, 0 skipped, 96%
-line coverage** on `app/`.
+**Final regression result:** 182 passed, 1 expected failure,
+and 96% statement coverage. See Week 8 validation above.
 
 ## Time handling
 
@@ -595,34 +604,40 @@ the viewer's own timezone.
 
 ## Design notes and limitations
 
-Nothing below is an unfinished feature — each is a scoping decision made
-for this MVP, implemented correctly and tested within that scope. Listed
-here rather than under "Known gaps" because there's no remaining
-implementation work tied to them; they're properties of the chosen design,
-not missing code.
+This repository is a validated academic prototype, not a
+production-certified scheduling service.
 
-- **The idempotency store and rate limiter are process-local, in-memory
-  caches**, not a database (ADR-006 is unaffected — neither stores
-  appointment data). That's the right scope for the single Flask
-  dev-server/one-worker setup this MVP runs as. Behind multiple worker
-  processes or machines, each would keep its own counts independently
-  rather than sharing one; closing that fully would mean a shared store
-  (e.g. Redis), which is a real infrastructure decision for whoever deploys
-  this beyond a single process, not a gap in this repository.
-- **The rate limiter keys on `request.remote_addr`.** Behind a reverse
-  proxy, that's the proxy's address for every client unless the deployment
-  is configured to trust a forwarded-for header — a deployment-specific
-  choice, not something this repository can decide in advance.
-- **MSAL and Microsoft Graph are verified with mocks, not a live Azure
-  tenant** (same as Jose's own `test_msal_auth.py` and `test_graph_outlook.py`).
-  No Azure app registration exists in this environment to test against
-  live; everything that can be verified without one — flow-building,
-  response parsing, error mapping, the allow-list check, the full redirect
-  sequence — is. The remaining risk is entirely on Microsoft's side of the
-  contract (that MSAL's real behavior matches what's mocked), which no
-  amount of local work can close without real credentials.
-- **`tests/e2e/` exercises the application layer, not live external
-  services.** It runs the real Flask app and real services end to end, but
-  against `FakeOutlookGateway`/`FakeIntentInterpreter` rather than live
-  Microsoft Graph or OpenAI — the same honest limitation as the mocked MSAL
-  tests above, for the same reason.
+- **Concurrent booking:** The recheck-before-write operation is
+  not atomic. Two concurrent requests can observe the same free
+  slot before either writes. A strict expected-failure test
+  documents this behavior using a coordinated fake gateway.
+- **Graph throttling:** Mocked HTTP 429 responses produce a
+  retryable 503 error. Automatic bounded backoff is not implemented.
+- **Ambiguous write outcomes:** An event-creation timeout does not
+  trigger an automatic duplicate POST. Reconciliation is required
+  to determine whether Graph accepted the original write.
+- **Process-local state:** Idempotency and rate limiting use
+  in-memory state that is not shared across workers or restarts.
+- **Proxy configuration:** Client-IP rate limiting requires
+  appropriate trusted-proxy configuration when deployed.
+- **Authentication:** Microsoft sign-in and owner authorization
+  are implemented. The shared bearer-token shortcut remains a
+  development mechanism that requires production isolation.
+- **Guest confirmation tokens:** Expiration and lifecycle controls
+  require additional production security work.
+- **Live integration:** Both team members independently exercised
+  Microsoft sign-in and live Outlook workflows during the practicum.
+  These manual happy-path checks complement the mocked Graph tests;
+  they do not establish production-scale reliability.
+- **Automated E2E tests:** These exercise the application using
+  fake calendar and intent adapters, not live external services.
+- **Deployment:** Production hosting, TLS, secret management,
+  operational monitoring, accessibility acceptance and multi-worker
+  behavior have not been fully validated.
+- **Scope:** Rescheduling and cancellation are not claimed as
+  completed capabilities.
+
+## Architecture and handoff documentation
+
+- [Architecture decisions](docs/architecture-decisions.md)
+- [Handoff and deployment readiness](docs/handoff.md)
